@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Joe</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width:100%; height:100%; background:#fff; display:flex; align-items:center; justify-content:center; }
+    svg { display:block; overflow:visible; }
+    .stroke { fill:none; stroke:#1a1a1a; stroke-linecap:round; stroke-linejoin:round; }
+  </style>
+</head>
+<body>
+<svg id="svg" viewBox="60 5 300 280" width="139" height="130">
+  <path class="stroke" stroke-width="7" d="M 199,82.9"/>
+  <path class="stroke" stroke-width="6" d="M 199,82.9 C 169.5,128.1 102.4,60.9 213.2,16.4"/>
+  <path class="stroke" stroke-width="6.5" d="M 213.2,16.4 C 168.8,261.5 78.6,266.5 74.2,238.9"/>
+  <path class="stroke" stroke-width="7" d="M 74.2,238.9 C 68.7,187 173,118 246.1,99 C 220.4,157.5 261.3,171 274.5,146.8 C 292.5,119.4 283.8,69.5 246.1,99.3"/>
+  <path class="stroke" stroke-width="6" d="M 246.1,99.3 C 281.1,141.3 307,111.5 309.5,108.2"/>
+  <path class="stroke" stroke-width="7" d="M 309.5,108.2 C 313.6,126.4 342.4,120.5 341.7,95.5 C 331.6,77.9 308.1,99 305,120.8 C 296.6,149.9 305.3,167.9 336.8,151"/>
+</svg>
+<script>
+(function(){
+  function makeEase(x1,y1,x2,y2){
+    return t=>{
+      const sx=u=>((1-3*x2+3*x1)*u+(3*x2-6*x1))*u*u+3*x1*u;
+      const solve=x=>{let u=x;for(let i=0;i<8;i++){const f=sx(u)-x,dd=((1-3*x2+3*x1)*3*u+(3*x2-6*x1)*2)*u+3*x1;if(Math.abs(dd)<1e-6)break;u-=f/dd;}return u;};
+      const sy=u=>((1-3*y2+3*y1)*u+(3*y2-6*y1))*u*u+3*y1*u;
+      return sy(solve(t));
+    };
+  }
+  const ease = makeEase(0.22, 0.03, 0.35, 0.9);
+  const paths = [...document.querySelectorAll('.stroke')].filter(p=>{try{return p.getTotalLength()>0;}catch(e){return false;}});
+  const lens = paths.map(p=>p.getTotalLength());
+  const total = lens.reduce((a,b)=>a+b,0);
+  paths.forEach((p,i)=>{ p.style.strokeDasharray=lens[i]+' '+lens[i]; p.style.strokeDashoffset=lens[i]; });
+  let start=null;
+  function frame(now){
+    if(!start)start=now;
+    const t=Math.min(1,(now-start)/2200);
+    let rem=ease(t)*total;
+    paths.forEach((p,i)=>{ p.style.strokeDashoffset=Math.max(0,lens[i]-rem); rem=Math.max(0,rem-lens[i]); });
+    if(t<1)requestAnimationFrame(frame);
+  }
+  setTimeout(()=>requestAnimationFrame(frame),300);
+})();
+</script>
+</body>
+</html>

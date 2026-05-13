@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>Joe Editor</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #f0f0f0; display: flex; flex-direction: column; height: 100vh; font: 13px monospace; overflow: hidden; }
+#toolbar { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: #222; color: #fff; flex-shrink: 0; flex-wrap: wrap; }
+#toolbar button { padding: 5px 11px; cursor: pointer; font: 12px monospace; background: #444; color: #fff; border: 1px solid #666; border-radius: 3px; }
+#toolbar button:hover { background: #666; }
+#toolbar button.active { background: #2563eb; border-color: #60a5fa; }
+#toolbar select { font: 12px monospace; padding: 4px 6px; background: #333; color: #fff; border: 1px solid #666; border-radius: 3px; }
+#toolbar label { font-size: 11px; color: #aaa; }
+#toolbar input[type=range] { width: 70px; }
+#status { font-size: 11px; color: #aaa; margin-left: auto; }
+#main { display: flex; flex: 1; overflow: hidden; }
+#canvas-wrap { flex: 1; position: relative; overflow: hidden; background: #fff; }
+canvas { display: block; }
+#sidebar { width: 260px; background: #1a1a1a; color: #ccc; display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow-y: auto; }
+#sidebar h3 { color: #fff; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid #333; padding-bottom: 5px; }
+textarea { width: 100%; height: 150px; font: 10px monospace; padding: 5px; background: #111; color: #7fff7f; border: 1px solid #333; resize: vertical; }
+#sidebar button { width: 100%; padding: 7px; cursor: pointer; font: 12px monospace; background: #333; color: #fff; border: 1px solid #555; border-radius: 3px; margin-bottom: 2px; }
+#sidebar button:hover { background: #555; }
+.tip { font-size: 10px; color: #555; line-height: 1.6; }
+#seg-list { font-size: 10px; color: #888; max-height: 120px; overflow-y: auto; border: 1px solid #333; padding: 4px; background: #111; }
+#seg-list div { padding: 2px 4px; cursor: pointer; }
+#seg-list div:hover, #seg-list div.sel { background: #2563eb; color: #fff; }
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <button id="btnModeEdit" class="active" title="Edit bezier handles">Edit</button>
+  <button id="btnModeDraw" title="Draw freehand to add new strokes">Draw</button>
+  <span style="width:1px;background:#555;height:18px;flex-shrink:0"></span>
+  <button id="btnUndo">Undo</button>
+  <button id="btnDelSeg">Del segment</button>
+  <span style="width:1px;background:#555;height:18px;flex-shrink:0"></span>
+  <label>Stroke: <span id="swVal">7</span>px</label>
+  <input type="range" id="sw" min="2" max="20" value="7">
+  <label>Zoom: <span id="zoomVal">2.0</span>x</label>
+  <input type="range" id="zoomSlider" min="0.5" max="6" step="0.1" value="2">
+  <span style="width:1px;background:#555;height:18px;flex-shrink:0"></span>
+  <button id="btnAnimate">▶ Preview</button>
+  <span id="status">Drag blue = anchor · Drag red = handle · Shift+drag canvas to pan</span>
+</div>
+
+<div id="main">
+  <div id="canvas-wrap"><canvas id="c"></canvas></div>
+  <div id="sidebar">
+    <h3>Segments</h3>
+    <div id="seg-list"></div>
+    <button id="btnAddCurve">+ Add C segment</button>
+
+    <div id="seg-sw-panel" style="display:none;background:#222;border:1px solid #444;padding:8px;border-radius:4px;">
+      <div id="seg-sw-label" style="font-size:10px;color:#aaa;margin-bottom:6px;">Selected segment stroke width</div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <input type="range" id="segSwSlider" min="1" max="30" step="0.5" value="7" style="flex:1;">
+        <span id="segSwVal" style="font-size:11px;color:#fff;width:28px;">7px</span>
+      </div>
+      <div id="seg-debug" style="font-size:9px;color:#f472b6;margin-top:4px;"></div>
+      <button id="btnSegSwReset" style="margin-top:6px;font-size:10px;padding:4px;">Reset to global</button>
+    </div>
+
+    <h3>Path output</h3>
+    <div id="mLine" style="font:11px monospace;background:#333;color:#ffdd57;padding:5px 6px;border:1px solid #555;margin-bottom:2px;white-space:nowrap;overflow:hidden;">M —</div>
+    <textarea id="pathOut" readonly></textarea>
+    <button id="btnCopy">Copy path(s) to clipboard</button>
+    <button id="btnReload">Reload from text</button>
+
+    <h3>Paste path → render</h3>
+    <textarea id="pathIn" placeholder="Paste any SVG path here (M/C commands), then click Render..." style="height:110px;color:#fff;"></textarea>
+    <button id="btnRender" style="background:#16a34a;border-color:#22c55e;font-weight:bold;">Render pasted path</button>
+
+    <h3>Presets</h3>
+    <button id="btnLoadJoe">Load joe (j+o+e)</button>
+    <button id="btnLoadJe">Load je (j+e only)</button>
+    <button id="btnClearAll">Clear all</button>
+
+    <div class="tip">
+      <b>Edit mode:</b> drag filled blue = move anchor, drag red = move control handle.<br><br>
+      <b>Draw mode:</b> draw freehand on canvas — lift mouse = new segment appended.<br><br>
+      Hold Shift + drag canvas to pan. Use zoom slider.
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('canvas-wrap');
+
+const JOE_PATH = `M 80,55
+C 88,80 93,122 93,165
+C 93,202 87,242 76,263
+C 60,284 38,290 20,276
+C 3,260 0,238 15,214
+C 30,190 62,174 108,162
+C 120,142 140,126 160,124
+C 178,122 191,142 191,164
+C 191,188 176,206 154,208
+C 134,210 120,200 114,188
+C 110,178 110,164 118,158
+C 132,152 158,148 180,148
+C 192,148 202,153 206,160
+C 226.4,160.1 248.7,148.7 260.1,131.2
+C 264,125.2 265.6,119.8 265.7,114.6
+C 265.9,105.1 260.5,98 251,98
+C 239,98 229.9,111.6 229.9,129
+C 229.9,147.6 240,160.7 261.4,160.7`;
+
+const JE_PATH = `M 60,55
+C 64,85 66,130 66,170
+C 66,208 60,244 48,262
+C 36,280 24,280 24,264
+C 24,248 34,230 50,215
+C 66,200 84,178 108,162
+C 128.4,160.1 150.7,148.7 162.1,131.2
+C 166,125.2 167.6,119.8 167.7,114.6
+C 167.9,105.1 162.5,98 153,98
+C 141,98 131.9,111.6 131.9,129
+C 131.9,147.6 142,160.7 163.4,160.7`;
+
+let segs = []; // [{type:'M'|'C', pts:[{x,y}]}]
+let sw = 7;
+let zoom = 2;
+let panX = 40, panY = 30;
+let dragging = null; // {si, pi}
+let hovering = null;
+let selectedSeg = null;
+let mode = 'edit'; // 'edit' | 'draw'
+let history = [];
+
+// freehand draw state
+let drawing = false;
+let drawPts = [];
+let panDragging = false;
+let panStart = null;
+
+function resize() {
+  canvas.width = wrap.offsetWidth;
+  canvas.height = wrap.offsetHeight;
+  redraw();
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ── parse / serialize ──────────────────────────────────────────────
+function parsePath(d) {
+  // accept full <path d="..."/> elements — extract d attributes and concatenate
+  const pathElRe = /d="([^"]+)"/g;
+  let pm, extracted = '';
+  while ((pm = pathElRe.exec(d)) !== null) extracted += ' ' + pm[1];
+  if (extracted) d = extracted;
+
+  const result = [];
+  const re = /([MC])\s*([\d\s,.\-]+)/g;
+  let m;
+  while ((m = re.exec(d.replace(/\n/g,' '))) !== null) {
+    const cmd = m[1];
+    const nums = m[2].trim().split(/[\s,]+/).map(Number);
+    if (cmd === 'M') {
+      result.push({type:'M', pts:[{x:nums[0],y:nums[1]}]});
+    } else if (cmd === 'C') {
+      for (let i = 0; i+5 < nums.length+1; i+=6) {
+        result.push({type:'C', pts:[
+          {x:nums[i],y:nums[i+1]},
+          {x:nums[i+2],y:nums[i+3]},
+          {x:nums[i+4],y:nums[i+5]}
+        ]});
+      }
+    }
+  }
+  // if path starts with C (no M), infer start from first cp1
+  if (result.length > 0 && result[0].type === 'C') {
+    const cp1 = result[0].pts[0];
+    result.unshift({type:'M', pts:[{x:cp1.x, y:cp1.y}]});
+  }
+  return result;
+}
+
+function segsToPath(segs) {
+  return segs.map(s => {
+    if (s.type==='M') return `M ${r(s.pts[0].x)},${r(s.pts[0].y)}`;
+    return `C ${r(s.pts[0].x)},${r(s.pts[0].y)} ${r(s.pts[1].x)},${r(s.pts[1].y)} ${r(s.pts[2].x)},${r(s.pts[2].y)}`;
+  }).join('\n');
+}
+
+function r(n) { return parseFloat(n.toFixed(1)); }
+function getSegSw(si) { return segs[si]?.segSw ?? sw; }
+
+// ── coord transforms ───────────────────────────────────────────────
+function toScreen(x, y) { return [panX + x*zoom, panY + y*zoom]; }
+function fromScreen(cx, cy) { return {x:(cx-panX)/zoom, y:(cy-panY)/zoom}; }
+
+// ── drawing ────────────────────────────────────────────────────────
+function redraw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // grid / guides
+  ctx.strokeStyle = '#f0f0f0'; ctx.lineWidth = 1;
+  for (let x = (panX%50); x < canvas.width; x += 50) {
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,canvas.height); ctx.stroke();
+  }
+  for (let y = (panY%50); y < canvas.height; y += 50) {
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); ctx.stroke();
+  }
+
+  // guide lines at key y coords
+  [[55,'#ffe0e0'],[162,'#e0ffe0'],[290,'#ffe8d0']].forEach(([yv,c]) => {
+    const [,cy] = toScreen(0, yv);
+    ctx.strokeStyle=c; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(0,cy); ctx.lineTo(canvas.width,cy); ctx.stroke();
+  });
+
+  // draw each segment individually so per-segment stroke width is always correct
+  if (segs.length) {
+    ctx.lineCap='round'; ctx.lineJoin='round';
+    let curPt = null;
+    segs.forEach((s, i) => {
+      if (s.type==='M') {
+        curPt = s.pts[0];
+      } else if (curPt) {
+        ctx.beginPath();
+        const [sx,sy]=toScreen(curPt.x,curPt.y); ctx.moveTo(sx,sy);
+        const [x1,y1]=toScreen(s.pts[0].x,s.pts[0].y);
+        const [x2,y2]=toScreen(s.pts[1].x,s.pts[1].y);
+        const [x3,y3]=toScreen(s.pts[2].x,s.pts[2].y);
+        ctx.bezierCurveTo(x1,y1,x2,y2,x3,y3);
+        ctx.lineWidth = getSegSw(i) * zoom;
+        ctx.strokeStyle = (i === selectedSeg) ? '#e11d48' : '#1a1a1a';
+        ctx.stroke();
+        curPt = s.pts[2];
+      }
+    });
+  }
+
+  // draw handles (edit mode only)
+  if (mode === 'edit') {
+    segs.forEach((s,si) => {
+      const isSel = selectedSeg === si;
+      if (s.type==='M') {
+        drawAnchor(s.pts[0], si, 0);
+      } else {
+        const prev = prevAnchorOf(si);
+        if (prev) {
+          drawHandleLine(prev, s.pts[0]);
+          drawHandleLine(s.pts[2], s.pts[1]);
+        }
+        drawHandle(s.pts[0], si, 0);
+        drawHandle(s.pts[1], si, 1);
+        drawAnchor(s.pts[2], si, 2);
+      }
+    });
+  }
+
+  // freehand in progress
+  if (drawing && drawPts.length > 1) {
+    ctx.beginPath();
+    ctx.moveTo(drawPts[0].x, drawPts[0].y);
+    for (let i=1;i<drawPts.length;i++) ctx.lineTo(drawPts[i].x, drawPts[i].y);
+    ctx.strokeStyle='rgba(0,0,0,0.4)'; ctx.lineWidth=sw*zoom; ctx.lineCap='round'; ctx.stroke();
+  }
+}
+
+function prevAnchorOf(si) {
+  for (let i=si-1;i>=0;i--) {
+    const s=segs[i];
+    if (s.type==='M') return s.pts[0];
+    if (s.type==='C') return s.pts[2];
+  }
+  return null;
+}
+
+function drawHandleLine(a, b) {
+  const [ax,ay]=toScreen(a.x,a.y); const [bx,by]=toScreen(b.x,b.y);
+  ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by);
+  ctx.strokeStyle='rgba(200,0,70,0.4)'; ctx.lineWidth=1; ctx.stroke();
+}
+
+function isHov(si,pi) { return hovering&&hovering.si===si&&hovering.pi===pi; }
+
+function drawAnchor(pt,si,pi) {
+  const [cx,cy]=toScreen(pt.x,pt.y);
+  const r = isHov(si,pi)?8:6;
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
+  ctx.fillStyle = selectedSeg===si ? '#1d4ed8' : '#2563eb';
+  ctx.fill();
+  ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke();
+}
+
+function drawHandle(pt,si,pi) {
+  const [cx,cy]=toScreen(pt.x,pt.y);
+  const r = isHov(si,pi)?7:5;
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
+  ctx.fillStyle='#fff'; ctx.fill();
+  ctx.strokeStyle='#e11d48'; ctx.lineWidth=2; ctx.stroke();
+}
+
+// ── hit testing ────────────────────────────────────────────────────
+function hitTest(mx,my) {
+  if (mode !== 'edit') return null;
+  for (let si=segs.length-1;si>=0;si--) {
+    const s=segs[si];
+    const pis = s.type==='M'?[0]:[0,1,2];
+    for (const pi of pis) {
+      const [cx,cy]=toScreen(s.pts[pi].x,s.pts[pi].y);
+      const r = (s.type==='C'&&pi<2)?7:8;
+      if (Math.hypot(mx-cx,my-cy)<r+2) return {si,pi};
+    }
+  }
+  return null;
+}
+
+// ── mouse events ───────────────────────────────────────────────────
+canvas.addEventListener('mousedown', e => {
+  const {offsetX:mx, offsetY:my} = e;
+
+  if (e.shiftKey) {
+    panDragging = true;
+    panStart = {mx, my, px:panX, py:panY};
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+
+  if (mode === 'draw') {
+    drawing = true;
+    drawPts = [{x:mx, y:my}];
+    return;
+  }
+
+  const hit = hitTest(mx, my);
+  if (hit) {
+    saveHistory();
+    dragging = hit;
+    selectedSeg = hit.si;
+    canvas.style.cursor = 'grabbing';
+    updateSegList(); updateSegSwPanel();
+  } else {
+    selectedSeg = null;
+    updateSegList(); updateSegSwPanel();
+  }
+  redraw();
+});
+
+canvas.addEventListener('mousemove', e => {
+  const {offsetX:mx, offsetY:my} = e;
+
+  if (panDragging) {
+    panX = panStart.px + (mx - panStart.mx);
+    panY = panStart.py + (my - panStart.my);
+    redraw(); return;
+  }
+
+  if (drawing) {
+    drawPts.push({x:mx, y:my});
+    redraw(); return;
+  }
+
+  if (dragging) {
+    const p = fromScreen(mx, my);
+    segs[dragging.si].pts[dragging.pi] = p;
+    redraw();
+    updateOutput();
+    return;
+  }
+
+  const h = hitTest(mx, my);
+  if (JSON.stringify(h) !== JSON.stringify(hovering)) {
+    hovering = h;
+    canvas.style.cursor = h ? 'grab' : (mode==='draw'?'crosshair':'default');
+    redraw();
+  }
+});
+
+canvas.addEventListener('mouseup', e => {
+  const {offsetX:mx, offsetY:my} = e;
+
+  if (panDragging) { panDragging=false; canvas.style.cursor='default'; return; }
+
+  if (drawing) {
+    drawing = false;
+    if (drawPts.length > 2) {
+      saveHistory();
+      appendFreehand(drawPts);
+    }
+    drawPts = [];
+    return;
+  }
+
+  if (dragging) {
+    dragging = null;
+    canvas.style.cursor = 'default';
+    updateOutput();
+  }
+});
+
+canvas.addEventListener('mouseleave', () => {
+  panDragging = false; dragging = null; drawing = false; drawPts = [];
+});
+
+// scroll to zoom
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const {offsetX:mx, offsetY:my} = e;
+  const svgX = (mx-panX)/zoom, svgY = (my-panY)/zoom;
+  zoom *= e.deltaY < 0 ? 1.1 : 0.9;
+  zoom = Math.max(0.3, Math.min(10, zoom));
+  panX = mx - svgX*zoom;
+  panY = my - svgY*zoom;
+  document.getElementById('zoomSlider').value = zoom;
+  document.getElementById('zoomVal').textContent = zoom.toFixed(1);
+  redraw();
+}, {passive:false});
+
+// ── freehand → bezier ──────────────────────────────────────────────
+function rdp(pts, eps) {
+  if (pts.length < 3) return pts;
+  let maxD=0, maxI=0;
+  const f=pts[0],l=pts[pts.length-1];
+  const dx=l.x-f.x, dy=l.y-f.y, len=Math.hypot(dx,dy);
+  for (let i=1;i<pts.length-1;i++) {
+    const d = len===0 ? Math.hypot(pts[i].x-f.x,pts[i].y-f.y)
+                     : Math.abs(dy*pts[i].x-dx*pts[i].y+l.x*f.y-l.y*f.x)/len;
+    if (d>maxD){maxD=d;maxI=i;}
+  }
+  if (maxD>eps) return [...rdp(pts.slice(0,maxI+1),eps).slice(0,-1),...rdp(pts.slice(maxI),eps)];
+  return [f,l];
+}
+
+function appendFreehand(screenPts) {
+  // convert to SVG coords
+  const pts = screenPts.map(p => fromScreen(p.x, p.y));
+  const simplified = rdp(pts, 4);
+  if (simplified.length < 2) return;
+
+  const tension = 0.35;
+  // If existing path, connect to last anchor via M or continue
+  const lastAnc = segs.length ? prevAnchorOf(segs.length) || segs[segs.length-1].pts.slice(-1)[0] : null;
+  const startPt = simplified[0];
+
+  // Add M if there's a gap or no existing path
+  if (!lastAnc || Math.hypot(startPt.x-lastAnc.x,startPt.y-lastAnc.y)>20) {
+    segs.push({type:'M',pts:[{...startPt}]});
+  }
+
+  for (let i=0;i<simplified.length-1;i++) {
+    const p0=simplified[Math.max(0,i-1)];
+    const p1=simplified[i];
+    const p2=simplified[i+1];
+    const p3=simplified[Math.min(simplified.length-1,i+2)];
+    segs.push({type:'C',pts:[
+      {x:p1.x+(p2.x-p0.x)*tension/3, y:p1.y+(p2.y-p0.y)*tension/3},
+      {x:p2.x-(p3.x-p1.x)*tension/3, y:p2.y-(p3.y-p1.y)*tension/3},
+      {x:p2.x, y:p2.y}
+    ]});
+  }
+  redraw();
+  updateOutput();
+  updateSegList();
+}
+
+// ── history ────────────────────────────────────────────────────────
+function saveHistory() {
+  history.push(JSON.stringify(segs));
+  if (history.length > 50) history.shift();
+}
+
+document.getElementById('btnUndo').addEventListener('click', () => {
+  if (!history.length) return;
+  segs = JSON.parse(history.pop());
+  selectedSeg = null;
+  redraw(); updateOutput(); updateSegList();
+});
+
+// ── segment list ───────────────────────────────────────────────────
+function updateSegList() {
+  const el = document.getElementById('seg-list');
+  el.innerHTML = segs.map((s,i) => {
+    const label = s.type==='M'
+      ? `M ${r(s.pts[0].x)},${r(s.pts[0].y)}`
+      : `C … ${r(s.pts[2].x)},${r(s.pts[2].y)}`;
+    const swBadge = s.segSw != null ? `<span style="color:#fbbf24;margin-left:4px;">${s.segSw}px</span>` : '';
+    return `<div class="${selectedSeg===i?'sel':''}" data-i="${i}">${i}: ${label}${swBadge}</div>`;
+  }).join('');
+  el.querySelectorAll('div').forEach(d => {
+    d.addEventListener('click', () => { selectedSeg=+d.dataset.i; updateSegList(); updateSegSwPanel(); redraw(); });
+  });
+}
+
+function updateSegSwPanel() {
+  const panel = document.getElementById('seg-sw-panel');
+  if (selectedSeg === null || !segs[selectedSeg]) { panel.style.display='none'; return; }
+  panel.style.display='block';
+  const val = getSegSw(selectedSeg);
+  document.getElementById('segSwSlider').value = val;
+  document.getElementById('segSwVal').textContent = val + 'px';
+}
+
+// ── controls ───────────────────────────────────────────────────────
+document.getElementById('sw').addEventListener('input', e => {
+  sw=+e.target.value; document.getElementById('swVal').textContent=sw; redraw();
+});
+document.getElementById('zoomSlider').addEventListener('input', e => {
+  zoom=+e.target.value; document.getElementById('zoomVal').textContent=zoom.toFixed(1); redraw();
+});
+
+document.getElementById('btnModeEdit').addEventListener('click', () => {
+  mode='edit';
+  document.getElementById('btnModeEdit').classList.add('active');
+  document.getElementById('btnModeDraw').classList.remove('active');
+  canvas.style.cursor='default';
+  document.getElementById('status').textContent='Drag blue = anchor · Drag red = handle · Shift+drag to pan · Scroll to zoom';
+});
+document.getElementById('btnModeDraw').addEventListener('click', () => {
+  mode='draw';
+  document.getElementById('btnModeDraw').classList.add('active');
+  document.getElementById('btnModeEdit').classList.remove('active');
+  canvas.style.cursor='crosshair';
+  document.getElementById('status').textContent='Draw freehand — lift mouse to finish stroke and append to path';
+});
+
+document.getElementById('segSwSlider').addEventListener('input', e => {
+  const val = +e.target.value;
+  document.getElementById('segSwVal').textContent = val + 'px';
+  const dbg = document.getElementById('seg-debug');
+  if (selectedSeg === null) { dbg.textContent = 'selectedSeg is NULL — click a segment first'; return; }
+  if (!segs[selectedSeg]) { dbg.textContent = `seg ${selectedSeg} not found in segs[]`; return; }
+  if (segs[selectedSeg].type === 'M') { dbg.textContent = `seg ${selectedSeg} is M — pick a C segment`; return; }
+  segs[selectedSeg].segSw = val;
+  dbg.textContent = `seg ${selectedSeg} segSw → ${val} (getSegSw=${getSegSw(selectedSeg)})`;
+  redraw(); updateOutput(); updateSegList();
+});
+
+document.getElementById('btnSegSwReset').addEventListener('click', () => {
+  if (selectedSeg === null) return;
+  delete segs[selectedSeg].segSw;
+  updateSegSwPanel(); redraw(); updateOutput(); updateSegList();
+});
+
+document.getElementById('btnDelSeg').addEventListener('click', () => {
+  if (selectedSeg===null) return;
+  saveHistory();
+  segs.splice(selectedSeg,1);
+  selectedSeg=null;
+  redraw(); updateOutput(); updateSegList();
+});
+
+document.getElementById('btnAddCurve').addEventListener('click', () => {
+  const last = segs.length ? segs[segs.length-1] : null;
+  const anc = last ? (last.type==='M'?last.pts[0]:last.pts[2]) : {x:100,y:100};
+  saveHistory();
+  segs.push({type:'C',pts:[
+    {x:anc.x+20,y:anc.y-20},
+    {x:anc.x+40,y:anc.y-20},
+    {x:anc.x+60,y:anc.y}
+  ]});
+  selectedSeg=segs.length-1;
+  redraw(); updateOutput(); updateSegList();
+});
+
+document.getElementById('btnCopy').addEventListener('click', () => {
+  navigator.clipboard.writeText(document.getElementById('pathOut').value);
+  document.getElementById('status').textContent='Copied!';
+  setTimeout(()=>document.getElementById('status').textContent='Drag blue = anchor · Drag red = handle',2000);
+});
+
+document.getElementById('btnReload').addEventListener('click', () => {
+  const txt = document.getElementById('pathOut').value;
+  if (!txt) return;
+  saveHistory();
+  segs = parsePath(txt);
+  selectedSeg=null;
+  redraw(); updateSegList();
+});
+
+document.getElementById('btnRender').addEventListener('click', () => {
+  const txt = document.getElementById('pathIn').value.trim();
+  if (!txt) return;
+  saveHistory();
+  segs = parsePath(txt);
+  selectedSeg = null;
+  // auto-fit view
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  segs.forEach(s=>s.pts.forEach(p=>{minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y);}));
+  if (isFinite(minX)) {
+    const pw=maxX-minX, ph=maxY-minY;
+    zoom = Math.min(canvas.width/(pw+80), canvas.height/(ph+80));
+    panX = (canvas.width - pw*zoom)/2 - minX*zoom;
+    panY = (canvas.height - ph*zoom)/2 - minY*zoom;
+    document.getElementById('zoomSlider').value = zoom;
+    document.getElementById('zoomVal').textContent = zoom.toFixed(1);
+  }
+  redraw(); updateOutput(); updateSegList();
+  document.getElementById('status').textContent = 'Rendered! Drag handles to refine · ▶ Preview to animate.';
+});
+
+// also render on Ctrl+Enter in the paste box
+document.getElementById('pathIn').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    document.getElementById('btnRender').click();
+  }
+});
+
+document.getElementById('btnLoadJoe').addEventListener('click', () => {
+  saveHistory();
+  segs = parsePath(JOE_PATH);
+  selectedSeg=null;
+  redraw(); updateOutput(); updateSegList();
+});
+
+document.getElementById('btnLoadJe').addEventListener('click', () => {
+  saveHistory();
+  segs = parsePath(JE_PATH);
+  selectedSeg=null;
+  redraw(); updateOutput(); updateSegList();
+});
+
+document.getElementById('btnClearAll').addEventListener('click', () => {
+  saveHistory(); segs=[]; selectedSeg=null;
+  redraw(); updateOutput(); updateSegList();
+});
+
+document.getElementById('btnAnimate').addEventListener('click', () => {
+  if (!segs.length) return;
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  segs.forEach(s=>s.pts.forEach(p=>{minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y);}));
+  const pad=sw*3, vw=maxX-minX+pad*2, vh=maxY-minY+pad*2;
+  const pathsHtml = buildSvgPaths().replace(/class="stroke"/g, 'fill="none" stroke="#1a1a1a" stroke-linecap="round" stroke-linejoin="round"');
+
+  const overlay = document.createElement('div');
+  overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.85);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:999;cursor:pointer;';
+  overlay.innerHTML=`
+    <div style="color:#aaa;font:12px monospace;margin-bottom:16px;">Click anywhere to replay · Esc to close</div>
+    <svg id="prevSvg" viewBox="${minX-pad} ${minY-pad} ${vw} ${vh}" style="max-width:80vw;max-height:70vh;background:#fff;border-radius:8px;padding:20px;">
+      ${pathsHtml}
+    </svg>`;
+  document.body.appendChild(overlay);
+
+  function ease(t){const x1=0.22,y1=0.03,x2=0.35,y2=0.9;const sx=u=>((1-3*x2+3*x1)*u+(3*x2-6*x1))*u*u+3*x1*u;const solve=x=>{let u=x;for(let i=0;i<8;i++){const f=sx(u)-x,d=((1-3*x2+3*x1)*3*u+(3*x2-6*x1)*2)*u+3*x1;if(Math.abs(d)<1e-6)break;u-=f/d;}return u;};const sy=u=>((1-3*y2+3*y1)*u+(3*y2-6*y1))*u*u+3*y1*u;return sy(solve(t));}
+
+  const paths = [...overlay.querySelectorAll('path')].filter(p=>{ try{return p.getTotalLength()>0;}catch(e){return false;} });
+  const totalLen = paths.reduce((s,p)=>s+p.getTotalLength(),0);
+  if (!totalLen) { overlay.querySelector('div').textContent='No path to animate.'; return; }
+  let elapsed=0;
+  paths.forEach(p=>{ const l=p.getTotalLength(); p.style.strokeDasharray=l+' '+l; p.style.strokeDashoffset=l; });
+
+  let start=null;
+  function f(n){
+    if(!start)start=n;
+    const t=Math.min(1,(n-start)/2200);
+    const drawn=ease(t)*totalLen;
+    let rem=drawn;
+    paths.forEach(p=>{ const l=p.getTotalLength(); p.style.strokeDashoffset=Math.max(0,l-rem); rem=Math.max(0,rem-l); });
+    if(t<1)requestAnimationFrame(f);
+  }
+  setTimeout(()=>requestAnimationFrame(f),300);
+
+  function replay(){start=null;paths.forEach(p=>{const l=p.getTotalLength();p.style.strokeDashoffset=l;});setTimeout(()=>requestAnimationFrame(f),300);}
+  overlay.addEventListener('click', replay);
+  document.addEventListener('keydown',function esc(e){if(e.key==='Escape'){overlay.remove();document.removeEventListener('keydown',esc);}});
+});
+
+function buildSvgPaths() {
+  if (!segs.length) return '';
+  // group C segments by effective stroke width; each group gets its own <path>
+  // always inject a valid M at the start of each group
+  const groups = [];
+  let cur = null;
+  let lastAnchor = null;
+  segs.forEach((s, i) => {
+    const esw = getSegSw(i);
+    if (s.type === 'M') {
+      lastAnchor = s.pts[0];
+      if (!cur) { cur = {sw: esw, d: [`M ${r(s.pts[0].x)},${r(s.pts[0].y)}`]}; groups.push(cur); }
+      else { cur.d.push(`M ${r(s.pts[0].x)},${r(s.pts[0].y)}`); }
+    } else {
+      if (!cur || esw !== cur.sw) {
+        // start new group — inject M from last known anchor
+        const mStr = lastAnchor ? `M ${r(lastAnchor.x)},${r(lastAnchor.y)}` : 'M 0,0';
+        cur = {sw: esw, d: [mStr]};
+        groups.push(cur);
+      }
+      cur.d.push(`C ${r(s.pts[0].x)},${r(s.pts[0].y)} ${r(s.pts[1].x)},${r(s.pts[1].y)} ${r(s.pts[2].x)},${r(s.pts[2].y)}`);
+      lastAnchor = s.pts[2];
+    }
+  });
+  return groups.map(g =>
+    `<path class="stroke" stroke-width="${g.sw}" d="${g.d.join(' ')}"/>`
+  ).join('\n');
+}
+
+function updateOutput() {
+  const full = segsToPath(segs);
+  const firstM = full.split('\n').find(l => l.trim().startsWith('M')) || '';
+  document.getElementById('mLine').textContent = firstM.trim() || 'M —';
+  const ta = document.getElementById('pathOut');
+  ta.value = buildSvgPaths();
+  ta.scrollTop = 0;
+}
+
+// init with joe
+segs = parsePath(JOE_PATH);
+redraw();
+updateOutput();
+updateSegList();
+</script>
+</body>
+</html>
